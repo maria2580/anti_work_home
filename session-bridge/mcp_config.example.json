@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "sessions": {
+      "command": "python3",
+      "args": ["-u", "${PLUGIN_ROOT}/server/server.py"],
+      "env": {
+        "PYTHONUTF8": "1"
+      }
+    }
+  }
+}

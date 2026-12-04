@@ -1,0 +1,9 @@
+# Per-machine MCP config (copy mcp_config.example.json -> mcp_config.json and set local Python path)
+session-bridge/mcp_config.json
+
+# Build / runtime artifacts
+node_modules/
+__pycache__/
+*.pyc
+session-bridge-plugin.zip
+.DS_Store
