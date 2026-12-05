@@ -13,6 +13,7 @@ SERVER_DIR = Path(__file__).resolve().parent
 if str(SERVER_DIR) not in sys.path:
     sys.path.insert(0, str(SERVER_DIR))
 
+import archive
 import scanner
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -53,11 +54,28 @@ def cmd_list(source: str, query: str, workspace: str, limit: int) -> int:
     print(f"Total: {counts['all']} (Claude Code: {counts['claude']}, Codex: {counts['codex']})")
     print("-" * 80)
     for s in data["sessions"]:
+        status = s.get("archive_status", "synced")
+        status_tag = f" [{status}]" if status != "synced" else ""
         print(
-            f"[{s['source']}:{s['session_id']}] ({s['turn_count']} turns) "
+            f"[{s['source']}:{s['session_id']}] ({s['turn_count']} turns){status_tag} "
             f"{s['updated_at']} | {s['workspace']}"
         )
         print(f"  Title: {s['title']}")
+    return 0
+
+
+def cmd_archive_status() -> int:
+    archive.sync_archive()
+    stats = archive.get_archive_stats()
+    counts = stats["counts"]
+    mb = stats["total_bytes"] / (1024 * 1024)
+    print(f"Archive Dir : {stats['archive_dir']}")
+    print(f"Total Size  : {mb:.2f} MiB ({stats['total_bytes']:,} bytes)")
+    print(
+        f"Sessions    : {counts['total']} "
+        f"(synced: {counts['synced']}, live_missing: {counts['live_missing']}, "
+        f"live_truncated_preserved: {counts['live_truncated_preserved']})"
+    )
     return 0
 
 
@@ -122,6 +140,7 @@ def cmd_import(target: str, mode: str, model: str) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description="List or import local Claude Code / Codex sessions.")
     parser.add_argument("--list", action="store_true", help="List discovered sessions")
+    parser.add_argument("--archive-status", action="store_true", help="Sync and print verbatim archive statistics")
     parser.add_argument("--source", default="all", choices=["all", "claude", "codex"])
     parser.add_argument("--query", default="")
     parser.add_argument("--workspace", default="")
@@ -131,6 +150,8 @@ def main() -> int:
     parser.add_argument("--model", default="flash_lite")
 
     args = parser.parse_args()
+    if args.archive_status:
+        return cmd_archive_status()
     if args.import_target:
         return cmd_import(args.import_target, args.mode, args.model)
     return cmd_list(args.source, args.query, args.workspace, args.limit)

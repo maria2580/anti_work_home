@@ -8,6 +8,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+import archive
+
 KST = timezone(timedelta(hours=9))
 
 _SYSTEM_REMINDER_RE = re.compile(r"<system-reminder>.*?</system-reminder>", re.DOTALL | re.IGNORECASE)
@@ -260,17 +262,24 @@ def _parse_claude_file(path: Path, include_messages: bool = False) -> tuple[dict
     return meta, messages
 
 
-def _scan_claude_sessions() -> list[dict[str, Any]]:
-    projects_dir = _home_dir() / ".claude" / "projects"
-    if not projects_dir.exists():
-        return []
+def _scan_claude_sessions(manifest: dict[str, Any] | None = None, archive_root: Path | None = None) -> list[dict[str, Any]]:
+    root = archive_root or archive.get_archive_dir()
+    m = manifest if manifest is not None else archive.sync_archive(root)
+    sessions_map = m.get("sessions", {})
 
     sessions: list[dict[str, Any]] = []
     seen_paths: set[str] = set()
 
-    for path in projects_dir.rglob("*.jsonl"):
-        if "subagents" in path.parts:
+    for entry in sessions_map.values():
+        if entry.get("source") != "claude":
             continue
+        rel_arch = entry.get("archive_file")
+        if not rel_arch:
+            continue
+        path = root / rel_arch
+        if not path.exists():
+            continue
+
         key = str(path)
         seen_paths.add(key)
         try:
@@ -286,7 +295,10 @@ def _scan_claude_sessions() -> list[dict[str, Any]]:
             _CLAUDE_META_CACHE[key] = (st.st_mtime_ns, st.st_size, meta)
 
         if meta:
-            sessions.append(meta)
+            enriched = dict(meta)
+            enriched["archive_status"] = entry.get("status", "synced")
+            enriched["original_file"] = entry.get("original_file", "")
+            sessions.append(enriched)
 
     # Prune deleted files from cache
     stale = [k for k in _CLAUDE_META_CACHE if k not in seen_paths]
@@ -296,18 +308,18 @@ def _scan_claude_sessions() -> list[dict[str, Any]]:
     return sessions
 
 
-def _find_claude_file(session_id: str) -> Path | None:
-    projects_dir = _home_dir() / ".claude" / "projects"
-    if not projects_dir.exists():
-        return None
-    # Fast match on stem first
-    for path in projects_dir.rglob(f"{session_id}.jsonl"):
-        if "subagents" not in path.parts:
-            return path
-    # Fallback scan cached metadata
-    for meta in _scan_claude_sessions():
-        if meta["session_id"] == session_id:
-            return Path(meta["source_file"])
+def _find_claude_entry(session_id: str, manifest: dict[str, Any], archive_root: Path) -> tuple[Path, dict[str, Any]] | None:
+    sessions_map = manifest.get("sessions", {})
+    direct = sessions_map.get(f"claude:{session_id}")
+    if direct and direct.get("archive_file"):
+        p = archive_root / direct["archive_file"]
+        if p.exists():
+            return p, direct
+    for entry in sessions_map.values():
+        if entry.get("source") == "claude" and entry.get("session_id") == session_id and entry.get("archive_file"):
+            p = archive_root / entry["archive_file"]
+            if p.exists():
+                return p, entry
     return None
 
 
@@ -412,100 +424,110 @@ def _parse_codex_rollout(path: Path, include_messages: bool = False) -> tuple[in
     return turn_count, _truncate_title(last_preview, 140), last_ts, messages
 
 
-def _get_codex_rollout_summary(rollout_path_str: str) -> tuple[int, str, str]:
-    if not rollout_path_str:
-        return 0, "", ""
-    path = Path(rollout_path_str)
+def _parse_codex_sqlite_archive(path: Path, include_messages: bool = False) -> tuple[int, str, str, list[dict[str, Any]]]:
+    turn_count = 0
+    last_preview = ""
+    last_ts = ""
+    messages: list[dict[str, Any]] = []
     try:
-        st = path.stat()
+        with path.open("r", encoding="utf-8", errors="replace") as fp:
+            for line in fp:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    row = json.loads(line)
+                except Exception:
+                    continue
+                parsed = _extract_codex_item_message(
+                    str(row.get("item_type", "")),
+                    str(row.get("item_json", "")),
+                    row.get("created_at_ms"),
+                )
+                if not parsed:
+                    continue
+                turn_count += 1
+                last_preview = parsed["content"]
+                if parsed.get("timestamp"):
+                    last_ts = parsed["timestamp"]
+                if include_messages:
+                    messages.append(parsed)
+    except OSError:
+        return 0, "", "", []
+    return turn_count, _truncate_title(last_preview, 140), last_ts, messages
+
+
+def _get_codex_archive_summary(arch_path: Path, archive_format: str) -> tuple[int, str, str]:
+    key = str(arch_path)
+    try:
+        st = arch_path.stat()
     except OSError:
         return 0, "", ""
 
-    cached = _CODEX_ROLLOUT_CACHE.get(rollout_path_str)
+    cached = _CODEX_ROLLOUT_CACHE.get(key)
     if cached and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
         return cached[2]
 
-    cnt, prev, last_ts, _ = _parse_codex_rollout(path, include_messages=False)
+    if archive_format == "codex_sqlite_rows":
+        cnt, prev, last_ts, _ = _parse_codex_sqlite_archive(arch_path, include_messages=False)
+    else:
+        cnt, prev, last_ts, _ = _parse_codex_rollout(arch_path, include_messages=False)
     summary = (cnt, prev, last_ts)
-    _CODEX_ROLLOUT_CACHE[rollout_path_str] = (st.st_mtime_ns, st.st_size, summary)
+    _CODEX_ROLLOUT_CACHE[key] = (st.st_mtime_ns, st.st_size, summary)
     return summary
 
 
-def _scan_codex_sessions() -> list[dict[str, Any]]:
-    codex_dir = _home_dir() / ".codex"
-    state_db = codex_dir / "state_5.sqlite"
-    history_db = codex_dir / "thread_history_1.sqlite"
-    if not state_db.exists() or not history_db.exists():
-        return []
-
-    index_titles = _load_codex_index_titles()
-
-    counts: dict[str, int] = {}
-    con_hist = _open_sqlite_ro(history_db)
-    try:
-        cur_hist = con_hist.cursor()
-        for tid, cnt in cur_hist.execute(
-            "SELECT thread_id, COUNT(*) FROM thread_items "
-            "WHERE item_type IN ('userMessage', 'agentMessage') "
-            "GROUP BY thread_id"
-        ):
-            counts[str(tid)] = int(cnt)
-    finally:
-        con_hist.close()
+def _scan_codex_sessions(manifest: dict[str, Any] | None = None, archive_root: Path | None = None) -> list[dict[str, Any]]:
+    root = archive_root or archive.get_archive_dir()
+    m = manifest if manifest is not None else archive.sync_archive(root)
+    sessions_map = m.get("sessions", {})
 
     sessions: list[dict[str, Any]] = []
-    con_state = _open_sqlite_ro(state_db)
-    try:
-        cur = con_state.cursor()
-        rows = cur.execute(
-            """
-            SELECT id, name, title, first_user_message, cwd, created_at, updated_at, rollout_path, archived
-            FROM threads
-            WHERE id NOT IN (SELECT child_thread_id FROM thread_spawn_edges)
-              AND (source IS NULL OR source NOT LIKE '%subagent%')
-            ORDER BY updated_at DESC
-            """
-        ).fetchall()
+    for entry in sessions_map.values():
+        if entry.get("source") != "codex":
+            continue
+        rel_arch = entry.get("archive_file")
+        if not rel_arch:
+            continue
+        arch_path = root / rel_arch
+        if not arch_path.exists():
+            continue
 
-        for tid, name, raw_title, first_msg, cwd, created_at, updated_at, rollout_path, archived in rows:
-            tid_str = str(tid)
-            clean_rollout = _strip_win_extended_prefix(rollout_path)
-            r_count, r_preview, r_last_ts = _get_codex_rollout_summary(clean_rollout)
+        arch_format = entry.get("archive_format", "jsonl")
+        turn_count, r_preview, r_last_ts = _get_codex_archive_summary(arch_path, arch_format)
+        if turn_count == 0:
+            continue
 
-            sqlite_count = counts.get(tid_str, 0)
-            turn_count = r_count if r_count > 0 else sqlite_count
-            if turn_count == 0:
-                continue
+        tid_str = str(entry.get("session_id") or "")
+        clean_name = str(entry.get("codex_name") or "").strip()
+        raw_title = entry.get("codex_raw_title") or ""
+        first_msg = entry.get("codex_first_user_message") or ""
+        fallback_title = _clean_codex_prompt_title(first_msg or raw_title)
+        final_title = clean_name or fallback_title or tid_str
+        if entry.get("codex_archived"):
+            final_title = f"[Archived] {final_title}"
 
-            clean_name = str(name).strip() if name else ""
-            idx_name = index_titles.get(tid_str, "")
-            fallback_title = _clean_codex_prompt_title(first_msg or raw_title)
-            final_title = clean_name or idx_name or fallback_title or tid_str
+        preview = r_preview or _clean_codex_prompt_title(first_msg or raw_title) or final_title
+        updated_iso = str(entry.get("updated_at") or "")
+        if r_last_ts and r_last_ts > updated_iso:
+            updated_iso = r_last_ts
 
-            preview = r_preview or _clean_codex_prompt_title(first_msg or raw_title) or final_title
-            if archived:
-                final_title = f"[Archived] {final_title}"
-
-            updated_iso = _epoch_to_iso(updated_at, is_ms=False)
-            if r_last_ts and r_last_ts > updated_iso:
-                updated_iso = r_last_ts
-
-            sessions.append(
-                {
-                    "session_id": tid_str,
-                    "source": "codex",
-                    "source_label": "Codex",
-                    "title": final_title,
-                    "workspace": _strip_win_extended_prefix(cwd),
-                    "created_at": _epoch_to_iso(created_at, is_ms=False),
-                    "updated_at": updated_iso,
-                    "turn_count": turn_count,
-                    "preview": _truncate_title(preview, 140),
-                    "source_file": clean_rollout,
-                }
-            )
-    finally:
-        con_state.close()
+        sessions.append(
+            {
+                "session_id": tid_str,
+                "source": "codex",
+                "source_label": "Codex",
+                "title": final_title,
+                "workspace": str(entry.get("workspace") or ""),
+                "created_at": str(entry.get("created_at") or ""),
+                "updated_at": updated_iso,
+                "turn_count": turn_count,
+                "preview": _truncate_title(preview, 140),
+                "source_file": str(arch_path),
+                "original_file": str(entry.get("original_file") or ""),
+                "archive_status": entry.get("status", "synced"),
+            }
+        )
 
     return sessions
 
@@ -566,81 +588,52 @@ def _extract_codex_item_message(item_type: str, item_json_str: str, created_at_m
     return None
 
 
-def _get_codex_session_detail(thread_id: str) -> dict[str, Any] | None:
-    codex_dir = _home_dir() / ".codex"
-    state_db = codex_dir / "state_5.sqlite"
-    history_db = codex_dir / "thread_history_1.sqlite"
-    if not state_db.exists() or not history_db.exists():
+def _get_codex_session_detail(
+    thread_id: str,
+    manifest: dict[str, Any] | None = None,
+    archive_root: Path | None = None,
+) -> dict[str, Any] | None:
+    root = archive_root or archive.get_archive_dir()
+    m = manifest if manifest is not None else archive.sync_archive(root)
+    entry = m.get("sessions", {}).get(f"codex:{thread_id}")
+    if not entry or not entry.get("archive_file"):
         return None
 
-    index_titles = _load_codex_index_titles()
-
-    con_state = _open_sqlite_ro(state_db)
-    try:
-        row = con_state.cursor().execute(
-            """
-            SELECT id, name, title, first_user_message, cwd, created_at, updated_at, rollout_path, archived
-            FROM threads
-            WHERE id = ?
-            """,
-            (thread_id,),
-        ).fetchone()
-    finally:
-        con_state.close()
-
-    if not row:
+    arch_path = root / entry["archive_file"]
+    if not arch_path.exists():
         return None
 
-    tid, name, raw_title, first_msg, cwd, created_at, updated_at, rollout_path, archived = row
-    tid_str = str(tid)
-    clean_name = str(name).strip() if name else ""
-    idx_name = index_titles.get(tid_str, "")
+    arch_format = entry.get("archive_format", "jsonl")
+    if arch_format == "codex_sqlite_rows":
+        _, _, r_last_ts, messages = _parse_codex_sqlite_archive(arch_path, include_messages=True)
+    else:
+        _, _, r_last_ts, messages = _parse_codex_rollout(arch_path, include_messages=True)
+
+    clean_name = str(entry.get("codex_name") or "").strip()
+    raw_title = entry.get("codex_raw_title") or ""
+    first_msg = entry.get("codex_first_user_message") or ""
     fallback_title = _clean_codex_prompt_title(first_msg or raw_title)
-    final_title = clean_name or idx_name or fallback_title or tid_str
-    if archived:
+    final_title = clean_name or fallback_title or thread_id
+    if entry.get("codex_archived"):
         final_title = f"[Archived] {final_title}"
 
-    clean_rollout = _strip_win_extended_prefix(rollout_path)
-    messages: list[dict[str, Any]] = []
-    r_last_ts = ""
-
-    if clean_rollout and Path(clean_rollout).exists():
-        _, _, r_last_ts, messages = _parse_codex_rollout(Path(clean_rollout), include_messages=True)
-
-    if not messages:
-        con_hist = _open_sqlite_ro(history_db)
-        try:
-            rows = con_hist.cursor().execute(
-                """
-                SELECT item_type, item_json, created_at_ms
-                FROM thread_items
-                WHERE thread_id = ? AND item_type IN ('userMessage', 'agentMessage')
-                ORDER BY rollout_ordinal ASC
-                """,
-                (tid_str,),
-            ).fetchall()
-            for item_type, item_json_str, created_at_ms in rows:
-                parsed = _extract_codex_item_message(str(item_type), str(item_json_str), created_at_ms)
-                if parsed:
-                    messages.append(parsed)
-        finally:
-            con_hist.close()
-
-    updated_iso = _epoch_to_iso(updated_at, is_ms=False)
+    updated_iso = str(entry.get("updated_at") or "")
     if r_last_ts and r_last_ts > updated_iso:
         updated_iso = r_last_ts
 
     meta = {
-        "session_id": tid_str,
+        "session_id": thread_id,
         "source": "codex",
         "source_label": "Codex",
         "title": final_title,
-        "workspace": _strip_win_extended_prefix(cwd),
-        "created_at": _epoch_to_iso(created_at, is_ms=False),
+        "workspace": str(entry.get("workspace") or ""),
+        "created_at": str(entry.get("created_at") or ""),
         "updated_at": updated_iso,
         "turn_count": len(messages),
         "preview": _truncate_title(messages[-1]["content"], 140) if messages else "",
-        "source_file": clean_rollout,
+        "source_file": str(arch_path),
+        "original_file": str(entry.get("original_file") or ""),
+        "archive_status": entry.get("status", "synced"),
     }
     meta["messages"] = messages
     meta["summary_handoff_prompt"] = build_summary_handoff_prompt(meta, messages)
@@ -720,8 +713,10 @@ def list_sessions(
     workspace: str = "",
     limit: int = 200,
 ) -> dict[str, Any]:
-    claude_sessions = _scan_claude_sessions()
-    codex_sessions = _scan_codex_sessions()
+    archive_root = archive.get_archive_dir()
+    manifest = archive.sync_archive(archive_root)
+    claude_sessions = _scan_claude_sessions(manifest=manifest, archive_root=archive_root)
+    codex_sessions = _scan_codex_sessions(manifest=manifest, archive_root=archive_root)
 
     all_sessions = claude_sessions + codex_sessions
     all_sessions.sort(key=lambda s: s.get("updated_at") or "", reverse=True)
@@ -770,18 +765,24 @@ def get_session(source: str, session_id: str) -> dict[str, Any] | None:
     if not sid:
         return None
 
+    archive_root = archive.get_archive_dir()
+    manifest = archive.sync_archive(archive_root)
+
     if src == "claude":
-        path = _find_claude_file(sid)
-        if not path:
+        found = _find_claude_entry(sid, manifest=manifest, archive_root=archive_root)
+        if not found:
             return None
+        path, entry = found
         meta, messages = _parse_claude_file(path, include_messages=True)
         if not meta:
             return None
+        meta["archive_status"] = entry.get("status", "synced")
+        meta["original_file"] = entry.get("original_file", "")
         meta["messages"] = messages
         meta["summary_handoff_prompt"] = build_summary_handoff_prompt(meta, messages)
         return meta
 
     if src == "codex":
-        return _get_codex_session_detail(sid)
+        return _get_codex_session_detail(sid, manifest=manifest, archive_root=archive_root)
 
     return None
