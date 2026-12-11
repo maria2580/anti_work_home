@@ -1,12 +1,13 @@
 {
   "name": "session-bridge",
   "displayName": "AI Session Bridge",
-  "description": "Browse local Claude Code and ChatGPT Codex sessions turn-by-turn inside Antigravity and continue any session cleanly with summary handoff. Logs Antigravity quota in the background and archives conversations hourly.",
-  "version": "0.2.0",
+  "description": "Browse local Claude Code and ChatGPT Codex sessions turn-by-turn inside Antigravity and continue any session cleanly with summary handoff. Logs Antigravity quota in the background, archives conversations hourly, and shows a Quota Timeline of 5-hour windows with the conversations of each period.",
+  "version": "0.4.0",
   "suggestedPrompts": [
     "Open AI Sessions to browse my Claude Code and Codex conversations",
     "Show a summary of my most recent Codex session",
     "Continue my latest Claude Code session in a new Antigravity conversation",
+    "Open the Quota Timeline",
     "Show my current Antigravity quota",
     "Analyze my quota log: how many 5-hour windows fit in the weekly limit?"
   ]

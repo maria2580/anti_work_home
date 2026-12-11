@@ -15,9 +15,11 @@ import mcp.types as types
 from mcp.server.fastmcp import FastMCP
 
 import collector
+import dashboard
 import scanner
 
 APP_URI = "ui://session-bridge/app.html"
+QUOTA_APP_URI = "ui://session-bridge/quota.html"
 
 mcp = FastMCP("session-bridge")
 
@@ -46,6 +48,115 @@ def app_html() -> str:
             "</body></html>"
         )
     return html_path.read_text(encoding="utf-8")
+
+
+@mcp.resource(
+    QUOTA_APP_URI,
+    name="Quota Timeline UI",
+    description="Antigravity quota timeline (5-hour windows, 10-minute usage) with the conversations of each period.",
+    mime_type="text/html;profile=mcp-app",
+    meta={"ui": {"prefersBorder": False}},
+)
+def quota_app_html() -> str:
+    html_path = PLUGIN_ROOT / "ui" / "dist" / "quota.html"
+    if not html_path.exists():
+        return (
+            "<!DOCTYPE html><html><body style='font-family:system-ui;padding:16px'>"
+            "<h3>Quota Timeline UI bundle not built</h3>"
+            f"<p>Missing file: {html_path}</p>"
+            "</body></html>"
+        )
+    return html_path.read_text(encoding="utf-8")
+
+
+def _dashboard_result(hours: float, refresh: bool) -> types.CallToolResult:
+    data = dashboard.build_dashboard(hours=hours, refresh=refresh)
+    text = (
+        f"Quota timeline: last {hours:g}h, {sum(len(g['samples']) for g in data['groups'])} quota samples, "
+        f"{len(data['sessions'])} active conversations."
+    )
+    return types.CallToolResult(content=[types.TextContent(type="text", text=text)], structuredContent=data)
+
+
+@mcp.tool(
+    name="open_quota_dashboard",
+    title="Quota Timeline",
+    description=(
+        "Open the Antigravity quota timeline: 5-hour windows and 10-minute quota usage per model group on top, "
+        "and below it the conversations of the selected period with their models, effort and User/Agent sizes."
+    ),
+    meta={
+        "ui": {"resourceUri": QUOTA_APP_URI},
+        "com.google.antigravity/ui": {
+            "entrypoints": [
+                {"type": "aux_pane", "title": "Quota Timeline"},
+                {"type": "global", "title": "Quota Timeline"},
+            ]
+        },
+    },
+)
+def open_quota_dashboard(hours: float = 24.0) -> types.CallToolResult:
+    return _dashboard_result(hours, refresh=True)
+
+
+@mcp.tool(
+    name="app_quota_dashboard",
+    title="Quota timeline data (app)",
+    description="App-only tool returning quota timeline and conversation activity for the last `hours` hours.",
+    meta={"ui": {"visibility": ["app"]}},
+)
+def app_quota_dashboard(hours: float = 24.0, refresh: bool = True) -> types.CallToolResult:
+    return _dashboard_result(hours, refresh=refresh)
+
+
+@mcp.tool(
+    name="app_dashboard_turns",
+    title="Conversation turns in a period (app)",
+    description="App-only tool returning the User/Assistant turns of one Antigravity conversation between start_ms and end_ms.",
+    meta={"ui": {"visibility": ["app"]}},
+)
+def app_dashboard_turns(app: str, cid: str, start_ms: int | None = None, end_ms: int | None = None) -> types.CallToolResult:
+    data = dashboard.session_turns(app, cid, start_ms, end_ms)
+    if data.get("error"):
+        return types.CallToolResult(content=[types.TextContent(type="text", text=data["error"])], isError=True)
+    return types.CallToolResult(
+        content=[types.TextContent(type="text", text=f"{len(data['turns'])} turns of {data['title'] or cid}")],
+        structuredContent=data,
+    )
+
+
+@mcp.tool(
+    name="app_export_dashboard",
+    title="Export quota timeline (app)",
+    description=(
+        "App-only tool: write a ZIP with an offline viewer HTML and this desktop's quota/conversation data "
+        "for [start_ms, end_ms] into the Downloads folder (SESSION_BRIDGE_EXPORT_DIR overrides)."
+    ),
+    meta={"ui": {"visibility": ["app"]}},
+)
+def app_export_dashboard(start_ms: int, end_ms: int) -> types.CallToolResult:
+    data = dashboard.export_zip(start_ms, end_ms)
+    if data.get("error"):
+        return types.CallToolResult(content=[types.TextContent(type="text", text=data["error"])], structuredContent=data, isError=True)
+    return types.CallToolResult(
+        content=[types.TextContent(type="text", text=f"Exported {data['sessions']} conversations to {data['path']}")],
+        structuredContent=data,
+    )
+
+
+@mcp.tool(
+    name="app_reveal_export",
+    title="Show export in file manager (app)",
+    description="App-only tool: open the folder of an exported ZIP in the desktop file manager.",
+    meta={"ui": {"visibility": ["app"]}},
+)
+def app_reveal_export(path: str) -> types.CallToolResult:
+    data = dashboard.reveal_export(path)
+    return types.CallToolResult(
+        content=[types.TextContent(type="text", text=data.get("error") or f"Opened {data.get('path')}")],
+        structuredContent=data,
+        isError=bool(data.get("error")),
+    )
 
 
 @mcp.tool(

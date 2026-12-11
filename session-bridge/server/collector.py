@@ -99,7 +99,9 @@ def _stamp() -> str:
 
 
 def host_name() -> str:
-    return socket.gethostname() or "unknown-host"
+    """Desktop name used in quota logs and exports; SESSION_BRIDGE_HOST_LABEL overrides the hostname."""
+    label = os.environ.get("SESSION_BRIDGE_HOST_LABEL", "").strip()
+    return label or socket.gethostname() or "unknown-host"
 
 
 def _safe(name: str) -> str:

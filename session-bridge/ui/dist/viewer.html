@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Quota Timeline Viewer</title>
+  <style>
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; height: 100%;
+    background: var(--color-background-primary, #ffffff);
+    color: var(--color-text-primary, #1f2328);
+    font-family: var(--font-sans, system-ui, -apple-system, sans-serif);
+    font-size: 13px; line-height: 1.5;
+  }
+  code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  .q-shell { display: flex; flex-direction: column; height: 100vh; min-height: 860px; }
+  .q-header {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 10px 14px; border-bottom: 1px solid var(--color-border-primary, #d0d7de);
+  }
+  .q-title { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; min-width: 0; }
+  .q-title h1 { margin: 0; font-size: 15px; font-weight: 600; }
+  .q-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .filter-pills { display: flex; gap: 4px; flex-wrap: wrap; }
+  .pill-btn {
+    font-size: 12px; padding: 3px 9px; border-radius: 6px; cursor: pointer;
+    border: 1px solid var(--color-border-primary, #d0d7de);
+    background: var(--color-background-primary, #ffffff); color: var(--color-text-primary, #1f2328);
+  }
+  .pill-btn.active { background: var(--color-ring-primary, #0969da); border-color: var(--color-ring-primary, #0969da); color: #ffffff; }
+  .btn-ghost {
+    font-size: 12px; padding: 3px 9px; border-radius: 6px; cursor: pointer;
+    border: 1px solid var(--color-border-primary, #d0d7de);
+    background: var(--color-background-primary, #ffffff); color: var(--color-text-secondary, #59636e);
+  }
+  .muted { color: var(--color-text-secondary, #59636e); font-size: 12px; }
+  .q-chart-card { position: relative; padding: 6px 10px 0; border-bottom: 1px solid var(--color-border-primary, #d0d7de); }
+  .q-legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 12px; color: var(--color-text-secondary, #59636e); padding: 2px 4px 0; }
+  .lg { display: inline-flex; align-items: center; gap: 5px; }
+  .lg i { display: inline-block; width: 16px; height: 0; border-top: 2px solid; }
+  .lg-5h i { border-color: #dc2626; }
+  .lg-wk i { border-color: #2563eb; border-top-style: dashed; }
+  .lg-band i { height: 10px; border: none; background: rgba(220, 38, 38, 0.16); }
+  .lg-sel i { height: 10px; border: 1px solid #0969da; background: rgba(9, 105, 218, 0.10); }
+  .q-chart { width: 100%; min-height: 480px; user-select: none; }
+  .q-chart svg { display: block; }
+  .q-chart .band { fill: rgba(220, 38, 38, 0.13); }
+  .q-chart .band-start { stroke: #dc2626; stroke-width: 1; stroke-dasharray: 3 3; }
+  .q-chart .band-label { fill: #dc2626; font-size: 11px; font-weight: 600; }
+  .q-chart .grid { stroke: var(--color-border-primary, #d0d7de); stroke-width: 1; opacity: 0.7; }
+  .q-chart .tick { stroke: var(--color-text-secondary, #59636e); }
+  .q-chart .axis { fill: var(--color-text-secondary, #59636e); font-size: 11px; }
+  .q-chart .lane-frame { fill: var(--color-background-secondary, #f6f8fa); stroke: var(--color-border-primary, #d0d7de); stroke-width: 1; }
+  .q-chart .lane-title { fill: var(--color-text-primary, #1f2328); font-size: 12px; font-weight: 600; }
+  .q-chart .lane-sub { fill: var(--color-text-secondary, #59636e); font-weight: 400; font-size: 11px; }
+  .q-chart .line-5h { fill: none; stroke: #dc2626; stroke-width: 2; }
+  .q-chart .dot-5h { fill: #dc2626; }
+  .q-chart .line-weekly { fill: none; stroke: #2563eb; stroke-width: 1.6; stroke-dasharray: 5 4; }
+  .q-chart .bar-5h { fill: #dc2626; opacity: 0.75; }
+  .q-chart .bar-weekly { fill: #2563eb; opacity: 0.85; }
+  .q-chart .bar-agent { fill: #57606a; opacity: 0.75; }
+  .q-chart .bar-user { fill: var(--color-ring-primary, #0969da); opacity: 0.7; }
+  .q-chart .now { stroke: var(--color-text-secondary, #59636e); stroke-dasharray: 2 3; }
+  .q-chart .sel { fill: rgba(9, 105, 218, 0.10); stroke: #0969da; stroke-width: 1.2; }
+  .q-chart .sel-drag { stroke-dasharray: 4 3; }
+  .q-chart .cross { stroke: var(--color-text-primary, #1f2328); stroke-width: 1; opacity: 0.35; pointer-events: none; }
+  .q-chart .hit { fill: transparent; cursor: crosshair; }
+  .q-tip {
+    position: absolute; z-index: 5; pointer-events: none; max-width: 270px;
+    padding: 7px 9px; border-radius: 6px; font-size: 12px; line-height: 1.45;
+    background: var(--color-background-primary, #ffffff); color: var(--color-text-primary, #1f2328);
+    border: 1px solid var(--color-border-primary, #d0d7de); box-shadow: 0 4px 14px rgba(0,0,0,0.14);
+  }
+  .tip-red { color: #dc2626; font-weight: 600; }
+  .q-bottom { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .q-selbar {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px;
+    padding: 7px 14px; background: var(--color-background-secondary, #f6f8fa);
+    border-bottom: 1px solid var(--color-border-primary, #d0d7de);
+  }
+  .q-selbar-left { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+  #sel-label { font-weight: 600; }
+  .q-split { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(300px, 40%) 1fr; }
+  .q-list { overflow-y: auto; min-height: 0; border-right: 1px solid var(--color-border-primary, #d0d7de); }
+  .q-detail { overflow-y: auto; min-height: 0; padding: 12px 14px; }
+  .srow {
+    width: 100%; text-align: left; display: flex; flex-direction: column; gap: 4px;
+    padding: 9px 12px; border: none; border-bottom: 1px solid var(--color-border-primary, #d0d7de);
+    border-left: 3px solid transparent; background: transparent; color: inherit; cursor: pointer;
+  }
+  .srow:hover { background: var(--color-background-tertiary, #eaeef2); }
+  .srow.selected { border-left-color: var(--color-ring-primary, #0969da); background: var(--color-background-secondary, #f6f8fa); }
+  .srow-child { padding-left: 28px; }
+  .srow-top { display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .srow-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .srow-models { display: flex; flex-wrap: wrap; gap: 4px; }
+  .srow-stats { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; }
+  .chip {
+    font-size: 11px; padding: 0 7px; border-radius: 999px; white-space: nowrap;
+    background: var(--color-background-tertiary, #eaeef2); border: 1px solid var(--color-border-primary, #d0d7de);
+  }
+  .badge {
+    font-size: 11px; font-weight: 600; padding: 0 6px; border-radius: 5px; white-space: nowrap;
+    border: 1px solid var(--color-border-primary, #d0d7de); color: var(--color-text-secondary, #59636e);
+  }
+  .badge-sub { background: var(--color-background-info, #ddf4ff); color: var(--color-text-info, #0969da); }
+  .badge-missing { background: var(--color-background-danger, #ffebe9); color: var(--color-text-danger, #cf222e); }
+  .detail-head { margin-bottom: 10px; padding-bottom: 8px; border-bottom: 1px solid var(--color-border-primary, #d0d7de); }
+  .detail-title { font-size: 15px; font-weight: 600; word-break: break-word; }
+  .msg { border: 1px solid var(--color-border-primary, #d0d7de); border-radius: 8px; padding: 10px 12px; margin-bottom: 8px; }
+  .msg-user { background: var(--color-background-secondary, #f6f8fa); }
+  .msg-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 6px; }
+  .role { font-size: 12px; font-weight: 600; padding: 0 8px; border-radius: 5px; }
+  .role-user { background: var(--color-ring-primary, #0969da); color: #ffffff; }
+  .role-assistant { border: 1px solid var(--color-border-primary, #d0d7de); background: var(--color-background-tertiary, #eaeef2); }
+  .msg-body { word-break: break-word; }
+  .inline-code {
+    font-size: 12px; padding: 1px 5px; border-radius: 4px;
+    background: var(--color-background-tertiary, #eaeef2); border: 1px solid var(--color-border-primary, #d0d7de);
+  }
+  .code-block {
+    margin: 6px 0; padding: 8px 10px; border-radius: 6px; overflow-x: auto; font-size: 12px;
+    background: var(--color-background-tertiary, #eaeef2); border: 1px solid var(--color-border-primary, #d0d7de);
+  }
+  .code-lang { font-size: 11px; color: var(--color-text-secondary, #59636e); }
+  .empty-state { padding: 24px 14px; text-align: center; font-size: 12px; color: var(--color-text-secondary, #59636e); }
+  .error-text { color: var(--color-text-danger, #cf222e); }
+  .toast {
+    position: fixed; right: 16px; bottom: 16px; z-index: 99; padding: 8px 14px; border-radius: 6px; font-size: 12px;
+    background: var(--color-background-inverse, #24292f); color: var(--color-text-inverse, #ffffff);
+  }
+  .toast-error { background: var(--color-background-danger, #cf222e); color: #ffffff; }
+  .btn-primary, .btn-secondary {
+    font-size: 12px; font-weight: 500; padding: 5px 12px; border-radius: 6px; cursor: pointer; text-decoration: none;
+    border: 1px solid var(--color-border-primary, #d0d7de); display: inline-flex; align-items: center; gap: 4px;
+  }
+  .btn-primary { background: var(--color-ring-primary, #0969da); border-color: var(--color-ring-primary, #0969da); color: #ffffff; }
+  .btn-secondary { background: var(--color-background-primary, #ffffff); color: var(--color-text-primary, #1f2328); }
+  button:disabled { opacity: 0.6; cursor: not-allowed; }
+  .badge-host { background: var(--color-background-primary, #ffffff); }
+  .modal, .loader {
+    position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center;
+    background: rgba(15, 20, 25, 0.38); padding: 16px;
+  }
+  .modal[hidden], .loader[hidden] { display: none; }
+  .modal-card, .loader-card {
+    width: min(560px, 100%); max-height: 100%; overflow-y: auto; border-radius: 10px; padding: 18px;
+    background: var(--color-background-primary, #ffffff); color: var(--color-text-primary, #1f2328);
+    border: 1px solid var(--color-border-primary, #d0d7de); box-shadow: 0 12px 32px rgba(0,0,0,0.22);
+  }
+  .modal-card h2, .loader-card h2 { margin: 0 0 10px; font-size: 15px; }
+  .exp-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .exp-grid label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; font-weight: 600; }
+  .exp-grid input {
+    font-size: 13px; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--color-border-primary, #d0d7de);
+    background: var(--color-background-primary, #ffffff); color: var(--color-text-primary, #1f2328);
+  }
+  .exp-quick { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; }
+  .exp-result { margin: 10px 0; font-size: 12px; display: flex; flex-direction: column; gap: 6px; }
+  .exp-result:empty { display: none; }
+  .exp-path { word-break: break-all; padding: 6px 8px; border-radius: 6px; background: var(--color-background-tertiary, #eaeef2); }
+  .exp-actions, .modal-actions, .loader-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+  .modal-actions { justify-content: flex-end; margin-top: 12px; }
+  .loader-card p { margin: 0 0 12px; }
+  .loader-drop {
+    border: 2px dashed var(--color-border-primary, #d0d7de); border-radius: 10px; padding: 18px; text-align: center;
+    margin-bottom: 12px; color: var(--color-text-secondary, #59636e);
+  }
+  body.dragging .loader-drop, body.dragging .q-shell { outline: 3px dashed #0969da; outline-offset: -6px; }
+  #loader-status ul { margin: 4px 0 0; padding-left: 18px; }
+  #loader-status:empty { display: none; }
+  @media (max-width: 760px) {
+    .q-split { grid-template-columns: 1fr; grid-template-rows: minmax(180px, 45%) 1fr; }
+    .q-list { border-right: none; border-bottom: 1px solid var(--color-border-primary, #d0d7de); }
+  }
+</style>
+</head>
+<body>
+  <div class="q-shell">
+    <header class="q-header">
+      <div class="q-title">
+        <h1>Quota Timeline Viewer</h1>
+        <span id="updated" class="muted"></span>
+      </div>
+      <div class="q-controls">
+        <div id="group-pills" class="filter-pills"></div>
+        <button id="open-data" type="button" class="btn-ghost">데이터 열기/추가</button>
+      </div>
+    </header>
+    <section id="chart-card" class="q-chart-card">
+      <div class="q-legend">
+        <span class="lg lg-5h"><i></i>5시간 한도 잔량</span>
+        <span class="lg lg-wk"><i></i>주간 한도 잔량</span>
+        <span class="lg lg-band"><i></i>5시간 타이머 동작 중</span>
+        <span class="lg lg-sel"><i></i>선택 구간</span>
+      </div>
+      <div id="chart" class="q-chart"></div>
+      <div id="chart-tip" class="q-tip" hidden></div>
+    </section>
+    <section class="q-bottom">
+      <div class="q-selbar">
+        <div class="q-selbar-left">
+          <span id="sel-label"></span>
+          <span id="totals" class="muted"></span>
+        </div>
+        <button id="sel-clear" type="button" class="btn-ghost" hidden>선택 해제</button>
+      </div>
+      <div class="q-split">
+        <div id="session-list" class="q-list"></div>
+        <div id="turns" class="q-detail"></div>
+      </div>
+    </section>
+  </div>
+  
+  <div id="loader" class="loader">
+    <div class="loader-card">
+      <h2>내보낸 데이터 불러오기</h2>
+      <p>이 HTML과 같은 폴더(데스크탑 이름 폴더들이 들어 있는 폴더)를 선택하거나, 폴더·ZIP·JSON을 이 화면에 끌어다 놓으세요.
+        여러 데스크탑 폴더를 한 번에 고르면 함께 합쳐서 보여줍니다.</p>
+      <div class="loader-drop">여기로 끌어다 놓기</div>
+      <div class="loader-actions">
+        <button id="pick-folder" type="button" class="btn-primary">폴더 선택</button>
+        <button id="pick-files" type="button" class="btn-secondary">파일 선택 (JSON·ZIP)</button>
+        <button id="loader-clear" type="button" class="btn-secondary">모두 비우기</button>
+        <button id="loader-close" type="button" class="btn-secondary">닫기</button>
+      </div>
+      <input id="folder-input" type="file" webkitdirectory multiple hidden />
+      <input id="files-input" type="file" accept=".json,.zip" multiple hidden />
+      <div id="loader-status" class="muted" style="margin-top:10px"></div>
+      <p class="muted" style="margin-top:10px">브라우저 보안상 HTML이 옆 폴더를 스스로 읽을 수 없어서, 처음 한 번 폴더를 선택하는 단계가 필요합니다. 데이터는 이 PC 밖으로 전송되지 않습니다.</p>
+    </div>
+  </div>
+  <div id="toast" class="toast" hidden></div>
+  <script>(()=>{var Wt=[{hours:6,label:"6\uC2DC\uAC04"},{hours:24,label:"24\uC2DC\uAC04"},{hours:72,label:"3\uC77C"},{hours:168,label:"7\uC77C"}],ot=["#0969da","#1a7f37","#bf8700","#8250df","#1b7c83","#953800","#6639ba","#57606a"],I,i={data:null,hours:24,group:"",sel:null,selLabel:"",selectedKey:"",turns:new Map,loading:!1,turnsLoading:!1,turnsError:"",hostColors:new Map},D={x0:0,x1:1,start:0,end:1};function d(t){let e=document.getElementById(t);if(!e)throw new Error(`Missing element #${t}`);return e}function M(t){return String(t).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#39;")}function C(t){return t<10?`0${t}`:String(t)}function B(t){let e=new Date(t);return`${C(e.getHours())}:${C(e.getMinutes())}`}function K(t){let e=new Date(t);return`${e.getMonth()+1}/${e.getDate()} ${C(e.getHours())}:${C(e.getMinutes())}`}function N(t,e){return new Date(t).toDateString()===new Date(e).toDateString()?`${K(t)} ~ ${B(e)}`:`${K(t)} ~ ${K(e)}`}function j(t){return t>=1e4?`${(t/1e4).toFixed(t>=1e5?0:1)}\uB9CC\uC790`:`${t.toLocaleString()}\uC790`}function Kt(t){return t>=1024*1024?`${(t/1024/1024).toFixed(1)}MB`:`${Math.max(1,Math.round(t/1024))}KB`}function J(t){return t==null?"-":`${(t*100).toFixed(1)}%`}function Q(t){let e=new Date(t);return`${e.getFullYear()}-${C(e.getMonth()+1)}-${C(e.getDate())}T${C(e.getHours())}:${C(e.getMinutes())}`}function Gt(t){let e=[],n=/```([a-zA-Z0-9_-]*)\n?([\s\S]*?)```/g,o=0,s,r=l=>M(l).replace(/`([^`\n]+)`/g,'<code class="inline-code">$1</code>').replace(/\n/g,"<br />");for(;(s=n.exec(t))!==null;){s.index>o&&e.push(r(t.slice(o,s.index)));let l=s[1]?`<div class="code-lang">${M(s[1])}</div>`:"";e.push(`<pre class="code-block">${l}<code>${M(s[2].replace(/\n$/,""))}</code></pre>`),o=n.lastIndex}return o<t.length&&e.push(r(t.slice(o))),e.join("")}function Ot(t){let[e,n]=t.split("|");return n?`${e} \xB7 ${n}`:e}var nt;function F(t,e=!1){let n=d("toast");n.textContent=t,n.className=e?"toast toast-error":"toast",n.hidden=!1,nt&&window.clearTimeout(nt),nt=window.setTimeout(()=>n.hidden=!0,3500)}async function Xt(t){try{await navigator.clipboard.writeText(t)}catch{let e=document.createElement("textarea");e.value=t,e.style.position="fixed",e.style.opacity="0",document.body.appendChild(e),e.select(),document.execCommand("copy"),document.body.removeChild(e)}}function X(){let t=i.data;if(t)return t.groups.find(e=>e.name===i.group)||t.groups[0]}function at(){let t=i.data;return t?i.sel??[t.start,t.end]:[0,1]}function it(t){let e=new Set(t.hosts??[]);for(let n of t.sessions)e.add(n.host);return[...e].filter(Boolean).sort()}function z(t){return i.hostColors.get(t)||ot[0]}function Et(t){if(!t)return"";let e=z(t);return`<span class="badge badge-host" style="color:${e};border-color:${e}">${M(t)}</span>`}function Tt(t){let e=[];for(let n of t){let o=n[1],s=n[4];o==null||s==null||o>=.9999||e.some(r=>Math.abs(r[1]-s)<=12e4)||e.push([s-18e6,s])}return e.sort((n,o)=>n[0]-o[0])}function Ht(t,e){let n=new Map,o=null;for(let s of t){if(o&&s[0]-o[0]>0&&s[0]-o[0]<=54e5){let r=0;s[1]!=null&&o[1]!=null?s[4]!=null&&o[4]!=null&&Math.abs(s[4]-o[4])<=12e4||s[4]==null||o[4]==null?r=Math.max(0,o[1]-s[1]):s[4]-18e6>o[0]&&(r=Math.max(0,1-s[1])):s[1]!=null&&o[1]==null&&s[4]!=null&&s[4]-18e6>o[0]&&(r=Math.max(0,1-s[1]));let l=s[2]!=null&&o[2]!=null?Math.max(0,o[2]-s[2]):0;if(r>0||l>0){let h=s[0]-s[0]%e,g=n.get(h)||[0,0];g[0]+=r,g[1]+=l,n.set(h,g)}}o=s}return[...n.entries()].sort((s,r)=>s[0]-r[0]).map(([s,r])=>[s,r[0],r[1]])}function Dt(t){let e=new Map;for(let n of t.sessions)for(let[o,s,r]of n.bins){if(o<t.start-t.bin_ms||o>t.end)continue;let l=e.get(o)||new Map,h=l.get(n.host)||[0,0];h[0]+=s,h[1]+=r,l.set(n.host,h),e.set(o,l)}return e}function lt(){let t=d("chart"),e=i.data;if(!e){t.innerHTML=`<div class="empty-state">${i.loading?"\uBD88\uB7EC\uC624\uB294 \uC911...":"\uB370\uC774\uD130\uAC00 \uC5C6\uC2B5\uB2C8\uB2E4."}</div>`;return}let n=X(),o=it(e),s=o.length>1,r=Math.max(320,t.clientWidth),l=56,h=14,g=120,w=20,A=14,y=18,c=[0,1,2].map(a=>{let p=y+a*(w+g+A)+w;return{top:p,h:g,bottom:p+g}}),[m,u,b]=c,L=b.bottom+16,S=b.bottom+24,v=l,T=r-h,q=Math.max(1,e.end-e.start),$=a=>v+(a-e.start)/q*(T-v);Object.assign(D,{x0:v,x1:T,start:e.start,end:e.end});let f=[],Nt=a=>a>=1e4?`${(a/1e4).toFixed(a>=1e5?0:1)}\uB9CC`:a.toLocaleString();for(let a of c)f.push(`<rect class="lane-frame" x="${v}" y="${a.top}" width="${T-v}" height="${a.h}" />`);let ft=-1/0;for(let[a,p]of n?.windows??[]){if(p<e.start||a>e.end)continue;let x=$(Math.max(a,e.start)),E=$(Math.min(p,e.end));for(let H of c)f.push(`<rect class="band" x="${x}" y="${H.top}" width="${Math.max(1,E-x)}" height="${H.h}" />`);a>=e.start&&f.push(`<line class="band-start" x1="${x}" x2="${x}" y1="${y-4}" y2="${b.bottom}" />`);let _=p>Date.now()&&p>e.end,k=(a>=e.start?`5h \uC2DC\uC791 ${B(a)}`:"5h \uC138\uC158")+(_?` \xB7 \uC9C4\uD589 \uC911 (\uB9AC\uC14B ${B(p)})`:` ~ ${B(p)}`),W=`5h ${B(a>=e.start?a:p)}`;for(let H of[k,W]){let P=H.length*6.5,R=x+3+P>T,G=R?T-2-P:x+3;if(!(G<ft+6)){f.push(`<text class="band-label" text-anchor="${R?"end":"start"}" x="${R?T-2:x+3}" y="${y-6}">${H}</text>`),ft=G+P;break}}}f.push(`<text class="lane-title" x="${v}" y="${m.top-6}">\u2460 \uD55C\uB3C4 \uC794\uB7C9 (%)</text>`);for(let a of[0,.25,.5,.75,1]){let p=m.top+m.h*(1-a);f.push(`<line class="grid" x1="${v}" x2="${T}" y1="${p}" y2="${p}" />`),f.push(`<text class="axis" text-anchor="end" x="${v-6}" y="${p+4}">${a*100}%</text>`)}let ht=a=>m.top+m.h*(1-Math.max(0,Math.min(1,a))),gt=a=>{let p="",x=-1/0;for(let E of n?.samples??[]){let _=E[a];if(_==null){x=-1/0;continue}if(E[0]<e.start-54e5||E[0]>e.end+54e5)continue;let k=E[0]-x>54e5?"M":"L";p+=`${k}${$(Math.min(Math.max(E[0],e.start),e.end)).toFixed(1)},${ht(_).toFixed(1)}`,x=E[0]}return p},bt=gt(1),$t=gt(2);$t&&f.push(`<path class="line-weekly" d="${$t}" />`),bt&&f.push(`<path class="line-5h" d="${bt}" />`);for(let a of n?.samples??[])a[0]<e.start||a[0]>e.end||a[1]!=null&&f.push(`<circle class="dot-5h" cx="${$(a[0])}" cy="${ht(a[1])}" r="1.8" />`);(!n||n.samples.length===0)&&f.push(`<text class="axis" x="${(v+T)/2}" y="${m.top+m.h/2}" text-anchor="middle">\uC774 \uAD6C\uAC04\uC758 \uD560\uB2F9\uB7C9 \uAE30\uB85D\uC774 \uC5C6\uC2B5\uB2C8\uB2E4 (Antigravity\uB97C \uCF1C \uB450\uBA74 10\uBD84\uB9C8\uB2E4 \uC313\uC785\uB2C8\uB2E4)</text>`);let xt=Math.max(1,e.bin_ms/q*(T-v)-1),yt=(n?.drops??[]).filter(a=>a[0]>=e.start-e.bin_ms&&a[0]<=e.end),et=Math.max(.01,...yt.map(a=>Math.max(a[1],a[2])));f.push(`<text class="lane-title" x="${v}" y="${u.top-6}">\u2461 10\uBD84 \uC18C\uBAA8\uB7C9 (%p) <tspan class="lane-sub">\uBE68\uAC15 5\uC2DC\uAC04 \xB7 \uD30C\uB791 \uC8FC\uAC04</tspan></text>`);for(let a of[0,.5,1]){let p=u.top+u.h*(1-a),x=et*a*100;f.push(`<line class="grid" x1="${v}" x2="${T}" y1="${p}" y2="${p}" />`),f.push(`<text class="axis" text-anchor="end" x="${v-6}" y="${p+4}">${x.toFixed(x>=10||x===0?0:1)}%p</text>`)}for(let[a,p,x]of yt){let E=Math.max(v,$(a)),_=Math.max(.5,Math.min(xt,T-E));if(p>0){let k=p/et*u.h;f.push(`<rect class="bar-5h" x="${E}" y="${u.bottom-k}" width="${_}" height="${k}" />`)}if(x>0){let k=x/et*u.h;f.push(`<rect class="bar-weekly" x="${E+_*.25}" y="${u.bottom-k}" width="${Math.max(.5,_*.5)}" height="${k}" />`)}}let vt=Dt(e),Z=1;for(let a of vt.values()){let p=0;for(let[x,E]of a.values())p+=x+E;Z=Math.max(Z,p)}let jt=s?o.map(a=>`<tspan fill="${z(a)}" font-weight="600">  \u25A0 ${M(a)}</tspan>`).join(""):'<tspan class="lane-sub">\uD30C\uB791 \uC785\uB825 \xB7 \uD68C\uC0C9 \uCD9C\uB825</tspan>';f.push(`<text class="lane-title" x="${v}" y="${b.top-6}">\u2462 \uB300\uD654\uB7C9 (\uAE00\uC790, \uC81C\uACF1\uADFC \uCD95) ${jt}</text>`);for(let a of[0,.5,1]){let p=b.top+b.h*(1-a);f.push(`<line class="grid" x1="${v}" x2="${T}" y1="${p}" y2="${p}" />`),f.push(`<text class="axis" text-anchor="end" x="${v-6}" y="${p+4}">${Nt(Math.round(Z*a*a))}</text>`)}let qt=a=>a>0?Math.max(1.5,Math.sqrt(a/Z)*b.h):0;for(let[a,p]of vt){let x=0,E=0;for(let[H,P]of p.values())x+=H+P,E+=H;if(x<=0)continue;let _=Math.max(v,$(a)),k=Math.max(.5,Math.min(xt,T-_)),W=qt(x);if(s){let H=b.bottom;for(let P of o){let R=p.get(P);if(!R)continue;let G=W*((R[0]+R[1])/x);H-=G,f.push(`<rect x="${_}" y="${H}" width="${k}" height="${G}" fill="${z(P)}" opacity="0.8" />`)}}else{let H=E>0?W*(E/x):0;f.push(`<rect class="bar-agent" x="${_}" y="${b.bottom-W}" width="${k}" height="${W}" />`),H>.5&&f.push(`<rect class="bar-user" x="${_}" y="${b.bottom-H}" width="${k}" height="${H}" />`)}}let V=q/36e5,Mt=V<=6?1:V<=24?3:V<=72?12:V<=240?24:72,wt=new Date(e.start);wt.setMinutes(0,0,0);for(let a=wt.getTime();a<=e.end;a+=36e5){let p=new Date(a);if(a<e.start||p.getHours()%Mt!==0||Mt>=24&&p.getHours()!==0)continue;let x=$(a),E=p.getHours()===0?`${p.getMonth()+1}/${p.getDate()}`:B(a);f.push(`<line class="tick" x1="${x}" x2="${x}" y1="${b.bottom}" y2="${b.bottom+4}" />`),f.push(`<text class="axis" text-anchor="middle" x="${x}" y="${L}">${E}</text>`)}if(I.mode==="live")for(let a of c)f.push(`<line class="now" x1="${$(e.end)}" x2="${$(e.end)}" y1="${a.top}" y2="${a.bottom}" />`);if(i.sel){let a=$(Math.max(i.sel[0],e.start)),p=$(Math.min(i.sel[1],e.end));for(let x of c)f.push(`<rect class="sel" x="${a}" y="${x.top}" width="${Math.max(2,p-a)}" height="${x.h}" />`)}f.push(`<rect id="drag-rect" class="sel sel-drag" x="0" y="${m.top}" width="0" height="${b.bottom-m.top}" visibility="hidden" />`),f.push(`<line id="cross" class="cross" x1="0" x2="0" y1="${m.top}" y2="${b.bottom}" visibility="hidden" />`),f.push(`<rect id="hit" class="hit" x="${v}" y="${m.top}" width="${T-v}" height="${b.bottom-m.top}" />`),t.innerHTML=`<svg width="${r}" height="${S}" viewBox="0 0 ${r} ${S}" xmlns="http://www.w3.org/2000/svg">${f.join("")}</svg>`,zt()}function st(t){let e=d("chart").querySelector("svg");if(!e)return 0;let n=e.getBoundingClientRect(),o=Math.max(D.x0,Math.min(D.x1,t-n.left));return D.start+(o-D.x0)/(D.x1-D.x0)*(D.end-D.start)}function O(t){return D.x0+(t-D.start)/(D.end-D.start)*(D.x1-D.x0)}function zt(){let t=document.getElementById("hit"),e=document.getElementById("drag-rect"),n=document.getElementById("cross");if(!t||!e||!n)return;let o=null,s=0;t.addEventListener("pointerdown",r=>{o=r.clientX,s=st(r.clientX),t.setPointerCapture(r.pointerId)}),t.addEventListener("pointermove",r=>{let l=st(r.clientX);if(n.setAttribute("x1",String(O(l))),n.setAttribute("x2",String(O(l))),n.setAttribute("visibility","visible"),Zt(r.clientX,r.clientY,l),o!==null&&Math.abs(r.clientX-o)>4){let h=Math.min(s,l),g=Math.max(s,l);e.setAttribute("x",String(O(h))),e.setAttribute("width",String(Math.max(1,O(g)-O(h)))),e.setAttribute("visibility","visible")}}),t.addEventListener("pointerleave",()=>{n.setAttribute("visibility","hidden"),d("chart-tip").hidden=!0}),t.addEventListener("pointerup",r=>{if(o===null)return;let l=st(r.clientX);if(Math.abs(r.clientX-o)>4)Y([Math.min(s,l),Math.max(s,l)],"\uC9C1\uC811 \uC120\uD0DD\uD55C \uAD6C\uAC04");else{let h=(X()?.windows??[]).find(([g,w])=>l>=g&&l<=w);h?Y([h[0],h[1]],`5\uC2DC\uAC04 \uC138\uC158 (${B(h[0])} \uC2DC\uC791)`):Y(null,"")}o=null,e.setAttribute("visibility","hidden")})}function Zt(t,e,n){let o=i.data,s=X(),r=d("chart-tip");if(!o)return;let l,h=1200*1e3;for(let b of s?.samples??[]){let L=Math.abs(b[0]-n);L<h&&(h=L,l=b)}let g=n-n%o.bin_ms,w=s?.drops.find(b=>b[0]===g),A=Dt(o).get(g),y=(s?.windows??[]).find(([b,L])=>n>=b&&n<=L),c=[`<strong>${K(n)}</strong>`];if(l&&c.push(`5\uC2DC\uAC04 ${l[3]?"\uBE44\uD65C\uC131":J(l[1])} \xB7 \uC8FC\uAC04 ${J(l[2])} <span class="muted">(${B(l[0])} \uAE30\uB85D)</span>`),w&&c.push(`10\uBD84 \uC18C\uBAA8: 5\uC2DC\uAC04 ${(w[1]*100).toFixed(1)}%p \xB7 \uC8FC\uAC04 ${(w[2]*100).toFixed(2)}%p`),A)for(let[b,[L,S]]of[...A.entries()].sort())c.push(`<span style="color:${z(b)}">\u25A0</span> ${M(b)}: \uC785\uB825 ${j(L)} \xB7 \uCD9C\uB825 ${j(S)}`);c.push(y?`<span class="tip-red">5\uC2DC\uAC04 \uC138\uC158 ${B(y[0])}~${B(y[1])}</span> (\uD074\uB9AD\uD558\uBA74 \uC120\uD0DD)`:'<span class="muted">\uB4DC\uB798\uADF8\uD574\uC11C \uAD6C\uAC04 \uC120\uD0DD</span>'),r.innerHTML=c.join("<br />"),r.hidden=!1;let m=d("chart-card").getBoundingClientRect(),u=t-m.left+14;u+280>m.width&&(u=t-m.left-294),r.style.left=`${Math.max(4,u)}px`,r.style.top=`${Math.max(4,e-m.top+10)}px`}function Y(t,e){i.sel=t,i.selLabel=e,lt(),ct(),U()}function Vt(t,e,n,o){let s={s:t,uc:0,ac:0,ut:0,at:0,first:1/0,last:-1/0,models:new Map,calls:0};for(let[r,l,h,g,w]of t.bins)r+o<=e||r>n||(s.uc+=l,s.ac+=h,s.ut+=g,s.at+=w,s.first=Math.min(s.first,r),s.last=Math.max(s.last,r+o));for(let[r,l]of t.gens)r<e||r>n||(s.models.set(l,(s.models.get(l)||0)+1),s.calls+=1,s.first=Math.min(s.first,r),s.last=Math.max(s.last,r));return s}function St(t){return t.title?t.title:t.parent?t.parent_title?`\uD558\uC704 \uC5D0\uC774\uC804\uD2B8 \xB7 ${t.parent_title}`:"\uD558\uC704 \uC5D0\uC774\uC804\uD2B8":"(\uC81C\uBAA9 \uC5C6\uC74C)"}function Lt(t,e){let n=i.data,o=t.s,s=[...t.models.entries()].sort((h,g)=>g[1]-h[1]).map(([h,g])=>`<span class="chip">${M(Ot(n.models[h]||"?"))} \xD7${g}</span>`).join(""),r=[Et(o.host),o.app!=="antigravity"?`<span class="badge">${M(o.app)}</span>`:"",e||o.parent?'<span class="badge badge-sub">\uD558\uC704 \uC5D0\uC774\uC804\uD2B8</span>':"",o.live_status==="live_missing"?'<span class="badge badge-missing">\uC6D0\uBCF8 \uC0AD\uC81C\uB428</span>':""].join(""),l=Number.isFinite(t.first)?N(t.first,t.last):"";return`
+    <button type="button" class="srow ${e?"srow-child":""} ${i.selectedKey===o.key?"selected":""}" data-key="${M(o.key)}">
+      <div class="srow-top"><span class="srow-title">${M(St(o))}</span>${r}</div>
+      <div class="srow-models">${s||'<span class="muted">\uBAA8\uB378 \uD638\uCD9C \uAE30\uB85D \uC5C6\uC74C</span>'}</div>
+      <div class="srow-stats">
+        <span>\uC785\uB825 <strong>${j(t.uc)}</strong></span>
+        <span>\uCD9C\uB825 <strong>${j(t.ac)}</strong></span>
+        <span class="muted">\uD134 ${t.ut}/${t.at} \xB7 \uD638\uCD9C ${t.calls}\uD68C</span>
+        <span class="muted">${M(l)}</span>
+      </div>
+    </button>`}function ct(){let t=i.data,e=d("session-list"),[n,o]=at();if(d("sel-label").textContent=i.sel?`${i.selLabel}: ${N(n,o)}`:t?`\uD45C\uC2DC \uAD6C\uAC04 \uC804\uCCB4: ${N(n,o)}`:"",d("sel-clear").hidden=!i.sel,!t){e.innerHTML="",d("totals").innerHTML="";return}let s=t.sessions.map(c=>Vt(c,n,o,t.bin_ms)).filter(c=>c.ut+c.at+c.calls>0),r=new Map(s.map(c=>[`${c.s.host}/${c.s.app}/${c.s.cid}`,c])),l=new Map,h=[];for(let c of s){let m=`${c.s.host}/${c.s.app}/${c.s.parent}`;if(c.s.parent&&r.has(m)){let u=l.get(m)||[];u.push(c),l.set(m,u)}else h.push(c)}h.sort((c,m)=>m.last-c.last);let g=s.reduce((c,m)=>({uc:c.uc+m.uc,ac:c.ac+m.ac,calls:c.calls+m.calls}),{uc:0,ac:0,calls:0}),w=new Map;for(let c of h)w.set(c.s.host,(w.get(c.s.host)||0)+1);let A=w.size>1?` \xB7 ${[...w.entries()].sort().map(([c,m])=>`<span style="color:${z(c)}">${M(c)}</span> ${m}\uAC1C`).join(", ")}`:"";if(d("totals").innerHTML=s.length?`\uB300\uD654 <strong>${h.length}</strong>\uAC1C${s.length>h.length?` (\uD558\uC704 \uC5D0\uC774\uC804\uD2B8 ${s.length-h.length}\uAC1C)`:""} \xB7 \uC785\uB825 <strong>${j(g.uc)}</strong> \xB7 \uCD9C\uB825 <strong>${j(g.ac)}</strong> \xB7 \uBAA8\uB378 \uD638\uCD9C <strong>${g.calls}</strong>\uD68C${A}`:"",s.length===0){e.innerHTML='<div class="empty-state">\uC774 \uAD6C\uAC04\uC5D0 \uAE30\uB85D\uB41C Antigravity \uB300\uD654\uAC00 \uC5C6\uC2B5\uB2C8\uB2E4.</div>';return}let y=[];for(let c of h){y.push(Lt(c,!1));let m=`${c.s.host}/${c.s.app}/${c.s.cid}`;for(let u of(l.get(m)||[]).sort((b,L)=>b.first-L.first))y.push(Lt(u,!0))}e.innerHTML=y.join(""),e.querySelectorAll(".srow").forEach(c=>c.addEventListener("click",()=>{i.selectedKey=c.dataset.key||"",ct(),kt()}))}function _t(){let[t,e]=at();return`${i.selectedKey}@${t}-${e}`}async function kt(){let t=i.data;if(!t||!i.selectedKey)return U();let e=_t();if(i.turns.has(e))return U();let n=t.sessions.find(r=>r.key===i.selectedKey);if(!n)return U();let[o,s]=at();i.turnsLoading=!0,i.turnsError="",U();try{let r=await I.fetchTurns(n,Math.floor(o),Math.ceil(s));r.error?i.turnsError=r.error:i.turns.set(e,r)}catch(r){i.turnsError=`\uB300\uD654 \uC870\uD68C \uC624\uB958: ${String(r)}`}finally{i.turnsLoading=!1,U()}}function U(){let t=d("turns");if(!i.selectedKey){t.innerHTML='<div class="empty-state">\uC704 \uADF8\uB798\uD504\uC5D0\uC11C \uAD6C\uAC04\uC744 \uACE0\uB974\uACE0(\uBE68\uAC04 5\uC2DC\uAC04 \uC138\uC158 \uD074\uB9AD \uB610\uB294 \uB4DC\uB798\uADF8),<br />\uC67C\uCABD \uB300\uD654\uB97C \uB204\uB974\uBA74 \uADF8 \uC2DC\uAC04\uB300\uC5D0 \uC624\uAC04 \uC694\uCCAD\uACFC \uC751\uB2F5\uC744 \uBCFC \uC218 \uC788\uC2B5\uB2C8\uB2E4.</div>';return}if(i.turnsLoading){t.innerHTML='<div class="empty-state">\uB300\uD654 \uB0B4\uC6A9\uC744 \uBD88\uB7EC\uC624\uB294 \uC911...</div>';return}if(i.turnsError){t.innerHTML=`<div class="empty-state error-text">${M(i.turnsError)}</div>`;return}let e=i.turns.get(_t());if(!e){kt();return}let n=i.data?.sessions.find(s=>s.key===i.selectedKey),o=e.turns.map(s=>{let r=s.role==="user";return`
+        <article class="msg ${r?"msg-user":"msg-assistant"}">
+          <div class="msg-head">
+            <span class="role ${r?"role-user":"role-assistant"}">${r?"User":"Agent"}</span>
+            ${s.model?`<span class="chip">${M(s.model)}</span>`:""}
+            <span class="muted">${s.ts?K(s.ts):""} \xB7 ${j(s.chars)}</span>
+          </div>
+          <div class="msg-body">${Gt(s.content)}</div>
+        </article>`}).join("");t.innerHTML=`
+    <div class="detail-head">
+      <div class="detail-title">${M(n?St(n):e.title||e.cid)} ${n?Et(n.host):""}</div>
+      <div class="muted">${M(e.workspace||"")}</div>
+      <div class="muted">${e.start&&e.end?N(e.start,e.end):""} \xB7 ${e.turns.length}\uAC1C \uBA54\uC2DC\uC9C0${e.omitted?` (\uC6A9\uB7C9 \uC81C\uD55C\uC73C\uB85C ${e.omitted}\uAC1C \uC0DD\uB7B5)`:""}</div>
+    </div>
+    ${o||'<div class="empty-state">\uC774 \uAD6C\uAC04\uC5D0 \uD14D\uC2A4\uD2B8\uB85C \uC624\uAC04 \uBA54\uC2DC\uC9C0\uAC00 \uC5C6\uC2B5\uB2C8\uB2E4 (\uB3C4\uAD6C \uC2E4\uD589\uB9CC \uC788\uC5C8\uB358 \uAD6C\uAC04\uC77C \uC218 \uC788\uC2B5\uB2C8\uB2E4).</div>'}`}function rt(){let t=i.data;if(d("group-pills").innerHTML=(t?.groups??[]).map(r=>`<button type="button" class="pill-btn ${r.name===X()?.name?"active":""}" data-group="${M(r.name)}">${M(r.name||"\uAE30\uD0C0")}</button>`).join(""),d("group-pills").querySelectorAll(".pill-btn").forEach(r=>r.addEventListener("click",()=>{i.group=r.dataset.group||"",i.sel&&i.selLabel.startsWith("5\uC2DC\uAC04")&&(i.sel=null),ut()})),I.mode==="live"){let r=d("range-pills");r.innerHTML=Wt.map(l=>`<button type="button" class="pill-btn ${l.hours===i.hours?"active":""}" data-hours="${l.hours}">${l.label}</button>`).join(""),r.querySelectorAll(".pill-btn").forEach(l=>l.addEventListener("click",()=>{i.hours=Number(l.dataset.hours||24),i.sel=null,It(!1)}))}let n=X()?.samples.filter(r=>!t||r[0]<=t.end).slice(-1)[0],o=n?`${I.mode==="live"?"\uD604\uC7AC":"\uB9C8\uC9C0\uB9C9"} 5\uC2DC\uAC04 ${n[3]?"\uBE44\uD65C\uC131":J(n[1])} \xB7 \uC8FC\uAC04 ${J(n[2])} (${K(n[0])} \uAE30\uB85D)`:"\uD560\uB2F9\uB7C9 \uAE30\uB85D \uC5C6\uC74C",s="";t&&I.mode==="live"?s=`${o} \xB7 \uAC31\uC2E0 ${B(t.generated_at)}${t.quota_hosts.length?` \xB7 \uD560\uB2F9\uB7C9 \uAE30\uB85D PC: ${t.quota_hosts.join(", ")}`:""}`:t?s=`\uC624\uD504\uB77C\uC778 \uBCF4\uAE30 \xB7 \uB370\uC2A4\uD06C\uD0D1 ${it(t).length}\uAC1C \xB7 ${N(t.start,t.end)} \xB7 ${o}`:i.loading&&(s="\uBD88\uB7EC\uC624\uB294 \uC911..."),d("updated").textContent=s}function ut(){rt(),lt(),ct(),U()}function dt(t){i.data=t,I.mode==="live"&&(i.hours=t.hours||i.hours),t.groups.some(e=>e.name===i.group)||(i.group=t.groups[0]?.name??""),i.hostColors.clear(),it(t).forEach((e,n)=>i.hostColors.set(e,ot[n%ot.length])),i.turns.clear(),i.selectedKey&&!t.sessions.some(e=>e.key===i.selectedKey)&&(i.selectedKey=""),i.sel&&(i.sel[1]<t.start||i.sel[0]>t.end)&&(i.sel=null),ut()}async function It(t){if(I.fetchDashboard){i.loading=!0,rt();try{let e=await I.fetchDashboard(i.hours,t);e&&dt(e)}catch(e){F(`\uBD88\uB7EC\uC624\uAE30 \uC2E4\uD328: ${String(e)}`,!0)}finally{i.loading=!1,rt()}}}function Yt(){let t=i.data,[e,n]=i.sel??(t?[t.start,t.end]:[Date.now()-864e5,Date.now()]);d("exp-start").value=Q(e),d("exp-end").value=Q(Math.min(n,Date.now())),d("exp-result").innerHTML="",d("export-modal").hidden=!1}function Jt(t){let e=i.data,n=Date.now(),o=null;if(t==="sel")o=i.sel;else if(t==="view"&&e)o=[e.start,e.end];else if(t==="today"){let s=new Date;s.setHours(0,0,0,0),o=[s.getTime(),n]}else Number(t)>0&&(o=[n-Number(t)*36e5,n]);if(!o){F("\uC120\uD0DD\uD55C \uAD6C\uAC04\uC774 \uC5C6\uC2B5\uB2C8\uB2E4. \uADF8\uB798\uD504\uC5D0\uC11C \uBA3C\uC800 \uAD6C\uAC04\uC744 \uACE0\uB974\uC138\uC694.",!0);return}d("exp-start").value=Q(o[0]),d("exp-end").value=Q(Math.min(o[1],n))}async function Qt(){if(!I.exportZip)return;let t=new Date(d("exp-start").value).getTime(),e=new Date(d("exp-end").value).getTime(),n=d("exp-result");if(!Number.isFinite(t)||!Number.isFinite(e)||e<=t){n.innerHTML='<span class="error-text">\uC2DC\uC791\uACFC \uC885\uB8CC \uB0A0\uC9DC\xB7\uC2DC\uAC04\uC744 \uD655\uC778\uD558\uC138\uC694 (\uC885\uB8CC\uAC00 \uC2DC\uC791\uBCF4\uB2E4 \uB2A6\uC5B4\uC57C \uD569\uB2C8\uB2E4).</span>';return}let o=d("exp-run");o.disabled=!0,n.innerHTML='<span class="muted">ZIP\uC744 \uB9CC\uB4DC\uB294 \uC911... (\uB300\uD654 \uC6D0\uBB38\uAE4C\uC9C0 \uB2F4\uAE30 \uB54C\uBB38\uC5D0 \uBA87 \uCD08 \uAC78\uB9B4 \uC218 \uC788\uC2B5\uB2C8\uB2E4)</span>';try{let s=await I.exportZip(t,e);if(s.error){n.innerHTML=`<span class="error-text">${M(s.error)}</span>`;return}n.innerHTML=`
+      <div><strong>\uC800\uC7A5\uB428</strong> \xB7 ${Kt(s.bytes)} \xB7 \uB300\uD654 ${s.sessions}\uAC1C \xB7 \uBA54\uC2DC\uC9C0 ${s.turns}\uAC1C</div>
+      <code class="exp-path">${M(s.path)}</code>
+      <div class="exp-actions">
+        ${s.download_url?`<a class="btn-primary" href="${M(s.download_url)}" download="${M(s.filename)}">\uB2E4\uC6B4\uB85C\uB4DC</a>`:""}
+        ${I.reveal?'<button type="button" id="exp-reveal" class="btn-secondary">\uD3F4\uB354 \uC5F4\uAE30</button>':""}
+        <button type="button" id="exp-copy" class="btn-secondary">\uACBD\uB85C \uBCF5\uC0AC</button>
+      </div>`,document.getElementById("exp-copy")?.addEventListener("click",()=>{Xt(s.path).then(()=>F("\uACBD\uB85C\uB97C \uBCF5\uC0AC\uD588\uC2B5\uB2C8\uB2E4."))}),document.getElementById("exp-reveal")?.addEventListener("click",()=>{I.reveal?.(s.path).then(r=>r?null:F("\uD3F4\uB354\uB97C \uC5F4\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4.",!0))}),F(`\uB0B4\uBCF4\uB0B4\uAE30 \uC644\uB8CC: ${s.filename}`)}catch(s){n.innerHTML=`<span class="error-text">\uB0B4\uBCF4\uB0B4\uAE30 \uC2E4\uD328: ${M(String(s))}</span>`}finally{o.disabled=!1}}function Bt(t){I=t,document.body.classList.add(`mode-${t.mode}`),d("sel-clear").addEventListener("click",()=>Y(null,"")),new ResizeObserver(()=>lt()).observe(d("chart"));let e=document.getElementById("refresh"),n=document.getElementById("export-btn");t.mode==="live"?(e?.addEventListener("click",()=>{It(!0)}),t.exportZip&&n?(n.addEventListener("click",Yt),d("exp-close").addEventListener("click",()=>d("export-modal").hidden=!0),d("exp-run").addEventListener("click",()=>{Qt()}),document.querySelectorAll("[data-quick]").forEach(o=>o.addEventListener("click",()=>Jt(o.dataset.quick||"")))):n?.remove()):(e?.remove(),n?.remove(),document.getElementById("range-pills")?.remove()),ut()}var te="session-bridge-quota-export",At=600*1e3,tt=new Map,mt=new Map;function ee(t){let e=[],n=new Map,o=new Map,s=new Map,r=new Map,l=new Set,h=new Set,g=1/0,w=-1/0;for(let y of[...t].sort((c,m)=>c.exported_at-m.exported_at)){let c=y.data;g=Math.min(g,y.start),w=Math.max(w,y.end),h.add(y.host);for(let u of c.quota_hosts||[])l.add(u);for(let u of c.groups||[]){let b=o.get(u.name)||new Map;for(let L of u.samples||[])b.set(L[0],L);o.set(u.name,b)}let m=(c.models||[]).map(u=>(n.has(u)||(n.set(u,e.length),e.push(u)),n.get(u)));for(let u of c.sessions||[]){let b=u.host||y.host,L=`${b}/${u.app}/${u.cid}`,S=s.get(L),v=new Map;for(let $ of S?.bins||[])v.set($[0],$);for(let $ of u.bins||[]){let f=v.get($[0]);(!f||$[1]+$[2]>=f[1]+f[2])&&v.set($[0],$)}let T=new Map;for(let $ of S?.gens||[])T.set(`${$[0]}|${$[1]}`,$);for(let $ of u.gens||[]){let f=m[$[1]]??0;T.set(`${$[0]}|${f}`,[$[0],f])}s.set(L,{...S||{},...u,host:b,key:L,title:u.title||S?.title||"",parent_title:u.parent_title||S?.parent_title||"",bins:[...v.values()].sort(($,f)=>$[0]-f[0]),gens:[...T.values()].sort(($,f)=>$[0]-f[0])});let q=r.get(L)||new Map;for(let $ of y.turns?.[u.key]||y.turns?.[L]||[])q.set($.step,$);r.set(L,q)}}mt=new Map([...r.entries()].map(([y,c])=>[y,[...c.values()].sort((m,u)=>(m.ts??0)-(u.ts??0)||m.step-u.step)]));let A=[...o.entries()].map(([y,c])=>{let m=[...c.values()].sort((u,b)=>u[0]-b[0]);return{name:y,samples:m,windows:Tt(m),drops:Ht(m,At)}}).sort((y,c)=>(y.name.toLowerCase().includes("gemini")?0:1)-(c.name.toLowerCase().includes("gemini")?0:1)||y.name.localeCompare(c.name));return{generated_at:Date.now(),start:Number.isFinite(g)?g:Date.now()-864e5,end:Number.isFinite(w)?w:Date.now(),hours:Number.isFinite(g)?(w-g)/36e5:24,hosts:[...h].sort(),bin_ms:At,groups:A,quota_hosts:[...l].sort(),models:e,sessions:[...s.values()]}}async function ne(t){let e=new Blob([t]).stream().pipeThrough(new DecompressionStream("deflate-raw"));return new Uint8Array(await new Response(e).arrayBuffer())}async function se(t){let e=new DataView(t),n=new Uint8Array(t),o=new TextDecoder("utf-8"),s=-1;for(let g=t.byteLength-22;g>=Math.max(0,t.byteLength-65557);g--)if(e.getUint32(g,!0)===101010256){s=g;break}if(s<0)throw new Error("ZIP \uD615\uC2DD\uC774 \uC544\uB2D9\uB2C8\uB2E4.");let r=e.getUint16(s+10,!0),l=e.getUint32(s+16,!0),h=[];for(let g=0;g<r&&e.getUint32(l,!0)===33639248;g++){let w=e.getUint16(l+10,!0),A=e.getUint32(l+20,!0),y=e.getUint16(l+28,!0),c=e.getUint16(l+30,!0),m=e.getUint16(l+32,!0),u=e.getUint32(l+42,!0),b=o.decode(n.subarray(l+46,l+46+y));if(l+=46+y+c+m,!b.toLowerCase().endsWith(".json"))continue;let L=u+30+e.getUint16(u+26,!0)+e.getUint16(u+28,!0),S=n.subarray(L,L+A),v=w===0?S:w===8?await ne(S):null;v&&h.push({name:b,text:o.decode(v)})}return h}function Ft(t,e){let n;try{n=JSON.parse(t)}catch{return!1}return!n||n.format!==te||!n.data?!1:(tt.set(`${n.host}|${n.start}|${n.end}|${n.exported_at}`,{source:e,file:n}),!0)}async function pt(t){let e=0,n=0;for(let{name:o,blob:s}of t){let r=o.toLowerCase();try{if(r.endsWith(".json"))Ft(await s.text(),o)?e++:n++;else if(r.endsWith(".zip"))for(let l of await se(await s.arrayBuffer()))Ft(l.text,`${o}:${l.name}`)&&e++}catch(l){n++,F(`${o}: ${String(l)}`,!0)}}Ct(),e?F(`\uB0B4\uBCF4\uB0B4\uAE30 ${e}\uAC1C\uB97C \uBD88\uB7EC\uC654\uC2B5\uB2C8\uB2E4.`):F(`\uBD88\uB7EC\uC62C \uB0B4\uBCF4\uB0B4\uAE30 \uD30C\uC77C\uC744 \uCC3E\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4${n?` (\uC77D\uC9C0 \uBABB\uD55C \uD30C\uC77C ${n}\uAC1C)`:""}.`,!0)}function Ct(){let t=[...tt.values()],e=d("loader-status");if(!t.length){d("loader").hidden=!1,e.innerHTML="";return}let n=new Map;for(let{file:o}of t)n.set(o.host,[...n.get(o.host)||[],o]);e.innerHTML="<strong>\uBD88\uB7EC\uC628 \uB370\uC774\uD130</strong><ul>"+[...n.entries()].sort().map(([o,s])=>`<li>${M(o)}: ${s.map(r=>N(r.start,r.end)).join(", ")}</li>`).join("")+"</ul>",d("loader").hidden=!0,dt(ee(t.map(o=>o.file)))}async function Rt(t,e){if(t.isFile){let n=await new Promise((o,s)=>t.file(o,s));e.push({name:t.fullPath||n.name,blob:n})}else if(t.isDirectory){let n=t.createReader();for(;;){let o=await new Promise((s,r)=>n.readEntries(s,r));if(!o.length)break;for(let s of o)await Rt(s,e)}}}function Ut(t){let e=[...t.files||[]].map(n=>({name:n.webkitRelativePath||n.name,blob:n}));t.value="",pt(e)}Bt({mode:"viewer",async fetchTurns(t,e,n){let s=(mt.get(t.key)||[]).filter(r=>r.ts!=null&&r.ts>=e&&r.ts<=n);return{app:t.app,cid:t.cid,host:t.host,title:t.title,workspace:t.workspace,start:e,end:n,turns:s,omitted:0}}});d("pick-folder").addEventListener("click",()=>d("folder-input").click());d("pick-files").addEventListener("click",()=>d("files-input").click());d("folder-input").addEventListener("change",t=>Ut(t.target));d("files-input").addEventListener("change",t=>Ut(t.target));d("open-data").addEventListener("click",()=>d("loader").hidden=!1);d("loader-close").addEventListener("click",()=>{tt.size&&(d("loader").hidden=!0)});d("loader-clear").addEventListener("click",()=>{tt.clear(),mt=new Map,Ct()});document.addEventListener("dragover",t=>{t.preventDefault(),document.body.classList.add("dragging")});document.addEventListener("dragleave",t=>{t.relatedTarget===null&&document.body.classList.remove("dragging")});document.addEventListener("drop",t=>{t.preventDefault(),document.body.classList.remove("dragging");let e=[...t.dataTransfer?.items||[]];(async()=>{let n=[];for(let o of e){let s=o.webkitGetAsEntry?.();if(s)await Rt(s,n);else{let r=o.getAsFile();r&&n.push({name:r.name,blob:r})}}await pt(n)})()});var Pt=new URLSearchParams(location.search).get("load");Pt&&location.protocol.startsWith("http")&&(async()=>{let t=[];for(let e of Pt.split(",").map(n=>n.trim()).filter(Boolean)){let n=await fetch(e);n.ok&&t.push({name:decodeURIComponent(e.split("/").pop()||e),blob:await n.blob()})}await pt(t)})();})();
+</script>
+</body>
+</html>
