@@ -14,6 +14,7 @@ if str(SERVER_DIR) not in sys.path:
     sys.path.insert(0, str(SERVER_DIR))
 
 import archive
+import collector
 import scanner
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -148,8 +149,35 @@ def main() -> int:
     parser.add_argument("--import", dest="import_target", default="", help="Import <source>:<session_id>")
     parser.add_argument("--mode", default="summary", choices=["summary", "full"])
     parser.add_argument("--model", default="flash_lite")
+    parser.add_argument("--quota", action="store_true", help="Fetch and record the current Antigravity quota")
+    parser.add_argument("--quota-report", action="store_true", help="Analyze the recorded quota log")
+    parser.add_argument("--hours", type=float, default=168.0, help="Window for --quota-report (hours)")
+    parser.add_argument(
+        "--collect",
+        nargs="?",
+        const="all",
+        default="",
+        choices=["all", "quota", "antigravity", "external"],
+        help="Run background collectors now",
+    )
+    parser.add_argument("--collector-status", action="store_true", help="Show background collector status")
 
     args = parser.parse_args()
+    if args.quota:
+        print(collector.format_quota_sample(collector.sample_quota(force_write=True)))
+        return 0
+    if args.quota_report:
+        print(collector.format_quota_report(collector.quota_report(hours=args.hours)))
+        return 0
+    if args.collect:
+        names = list(collector.TASKS) if args.collect == "all" else [args.collect]
+        for name in names:
+            result = collector.run_task(name, force=True)
+            print(f"{name}: {json.dumps(result, ensure_ascii=False) if result is not None else 'skipped (busy)'}")
+        return 0
+    if args.collector_status:
+        print(collector.format_collector_status(collector.collector_status()))
+        return 0
     if args.archive_status:
         return cmd_archive_status()
     if args.import_target:

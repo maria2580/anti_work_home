@@ -14,6 +14,7 @@ if str(SERVER_DIR) not in sys.path:
 import mcp.types as types
 from mcp.server.fastmcp import FastMCP
 
+import collector
 import scanner
 
 APP_URI = "ui://session-bridge/app.html"
@@ -240,5 +241,63 @@ def get_session_summary(source: str, session_id: str) -> str:
     return detail["summary_handoff_prompt"]
 
 
+@mcp.tool(
+    name="quota_status",
+    title="Antigravity quota status",
+    description=(
+        "Read the current Antigravity quota (5-hour and weekly buckets per model group, with reset "
+        "times) from the local Antigravity language server, record it in this PC's quota log, and return it."
+    ),
+)
+def quota_status() -> str:
+    return collector.format_quota_sample(collector.sample_quota(force_write=True))
+
+
+@mcp.tool(
+    name="quota_report",
+    title="Antigravity quota usage report",
+    description=(
+        "Analyze the recorded quota log (all PCs whose logs are in the quota folder) for the last `hours` "
+        "hours: current remaining 5-hour/weekly quota per model group and the estimated number m of full "
+        "5-hour windows that fit in the weekly limit."
+    ),
+)
+def quota_report(hours: float = 168.0) -> str:
+    return collector.format_quota_report(collector.quota_report(hours=hours))
+
+
+@mcp.tool(
+    name="collector_status",
+    title="Background collector status",
+    description=(
+        "Show the session-bridge background collectors on this PC: quota logging and hourly collection of "
+        "Antigravity, Claude Code and Codex conversations (last runs, errors, archive locations)."
+    ),
+)
+def collector_status() -> str:
+    return collector.format_collector_status(collector.collector_status())
+
+
+@mcp.tool(
+    name="collect_now",
+    title="Run collectors now",
+    description=(
+        "Run the background collectors immediately instead of waiting for their schedule. "
+        "task: 'all', 'quota', 'antigravity' (Antigravity conversations) or 'external' (Claude Code/Codex)."
+    ),
+)
+def collect_now(task: str = "all") -> str:
+    names = list(collector.TASKS) if task.strip().lower() in ("", "all") else [task.strip().lower()]
+    unknown = [n for n in names if n not in collector.TASKS]
+    if unknown:
+        return f"Unknown task: {', '.join(unknown)} (use all, quota, antigravity, external)"
+    lines = []
+    for name in names:
+        result = collector.run_task(name, force=True)
+        lines.append(f"- {name}: {json.dumps(result, ensure_ascii=False) if result is not None else '다른 프로세스가 실행 중이라 건너뜀'}")
+    return "수집 실행 결과\n" + "\n".join(lines)
+
+
 if __name__ == "__main__":
+    collector.start_background()
     mcp.run(transport="stdio")

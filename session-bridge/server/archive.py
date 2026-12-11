@@ -8,6 +8,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from locks import FileLock
+
 KST = timezone(timedelta(hours=9))
 CHUNK_SIZE = 1024 * 1024  # 1 MiB streaming hash/copy chunks
 
@@ -303,8 +305,22 @@ def sync_archive(archive_dir: Path | None = None) -> dict[str, Any]:
     - Preserves original JSONL bytes verbatim without transformation.
     - Appends only new tail bytes when an already-archived session grows cleanly.
     - Never deletes or overwrites archived sessions if live files are deleted or truncated.
+
+    Serialized across threads and processes: two concurrent tail-appends to the same
+    archive file would duplicate bytes. If another writer holds the lock for too long,
+    the current manifest is returned unchanged.
     """
     root = archive_dir or get_archive_dir()
+    lock = FileLock(root / ".locks" / "external_sync.lock", stale_sec=600)
+    if not lock.acquire(timeout=60):
+        return load_manifest(root)
+    try:
+        return _sync_archive_unlocked(root)
+    finally:
+        lock.release()
+
+
+def _sync_archive_unlocked(root: Path) -> dict[str, Any]:
     manifest = load_manifest(root)
     sessions_map: dict[str, dict[str, Any]] = manifest["sessions"]
     seen_live_keys: set[str] = set()
